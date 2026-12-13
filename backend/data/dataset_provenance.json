@@ -1,0 +1,42 @@
+{
+  "crunchbase": {
+    "file": "investments_VC.csv",
+    "sha256": "4232d61be9e91e99194cb93b01688448295a0d38ce3f0496756eb70c81b9e9b6",
+    "rows": 54294,
+    "columns": 39,
+    "status_distribution": {
+      "operating": 41829,
+      "unknown": 6170,
+      "acquired": 3692,
+      "closed": 2603
+    }
+  },
+  "cordis_horizon_europe": {
+    "source_url": "https://cordis.europa.eu/data/cordis-HORIZONprojects-csv.zip",
+    "zip_sha256": "69dc223a80864d0e6a695b3d4344a74da226a93727da564a677edcd3ed5d3f33",
+    "zip_bytes": 38336525,
+    "extracted_files": [
+      "external/cordis_horizon/organization.csv",
+      "external/cordis_horizon/project.csv"
+    ]
+  },
+  "sbir_sttr": {
+    "source_url": "https://data.www.sbir.gov/awarddatapublic/award_data.csv",
+    "streamed_sha256_prefix": "7b073c3a8f4e36f9db91b96cedcf33f1611652c7667fc181b8bdbe6ebf00489a",
+    "rows_saved": 120000,
+    "columns_kept": [
+      "Company",
+      "Award Title",
+      "Agency",
+      "Branch",
+      "Phase",
+      "Program",
+      "Award Year",
+      "Award Amount",
+      "State",
+      "Number Employees",
+      "Socially and Economically Disadvantaged"
+    ],
+    "output_file": "external/sbir_awards_clean.csv"
+  }
+}

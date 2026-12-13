@@ -1,0 +1,48 @@
+{
+  "feature_names": [
+    "log_total_capital_usd",
+    "funding_rounds",
+    "log_grant_usd",
+    "grant_share_pct",
+    "venture_share_pct",
+    "seed_angel_share_pct",
+    "has_series_a_plus",
+    "has_public_rd_grant",
+    "is_deep_tech_sector",
+    "funding_span_months",
+    "company_age_years",
+    "log_capital_per_round"
+  ],
+  "feature_labels": {
+    "log_total_capital_usd": "Toplam Sermaye & Hibe (log USD)",
+    "funding_rounds": "Yatırım / Hibe Turu Sayısı",
+    "log_grant_usd": "Seyreltmesiz Ar-Ge Hibesi (log USD)",
+    "grant_share_pct": "Hibe / Toplam Sermaye Oranı (%)",
+    "venture_share_pct": "Kurumsal VC Payı (%)",
+    "seed_angel_share_pct": "Seed & Melek Yatırım Payı (%)",
+    "has_series_a_plus": "Series A+ Doğrulaması (0/1)",
+    "has_public_rd_grant": "Kamu/AB Ar-Ge Hibesi (SBIR/CORDIS)",
+    "is_deep_tech_sector": "Derin Teknoloji Dikey Eşleşmesi",
+    "funding_span_months": "Fonlama Sürekliliği (Ay)",
+    "company_age_years": "Şirket / Teknoloji Olgunluk Yaşı (Yıl)",
+    "log_capital_per_round": "Tur Başına Ortalama Sermaye (log USD)"
+  },
+  "metrics": {
+    "accuracy": 0.7037,
+    "f1": 0.7576,
+    "roc_auc": 0.7585,
+    "train_rows": 5036,
+    "test_rows": 1259,
+    "positive_rate": 0.5865
+  },
+  "dataset_info": {
+    "source": "real_world_merged",
+    "is_synthetic": false,
+    "crunchbase_labeled_rows": 6295,
+    "sbir_matched_companies": 139,
+    "cordis_matched_companies": 10,
+    "median_age_years_imputed": 2.0,
+    "acquired_count": 3692,
+    "closed_count": 2603
+  }
+}

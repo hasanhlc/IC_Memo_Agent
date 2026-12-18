@@ -32,6 +32,7 @@ from core.tools import (
     search_market_and_redflags,
     search_openalex_works,
 )
+from core.vc_returns_engine import VcReturnAnalysisReport, simulate_vc_returns
 from ml.predictor import MlPredictionResult, predict_with_shap
 
 T = TypeVar("T", bound=BaseModel)
@@ -88,6 +89,7 @@ class FullDueDiligenceResponse(BaseModel):
 
     startup: StartupFinancialInput
     financial_report: DeterministicFinancialReport
+    vc_returns: VcReturnAnalysisReport
     ml_prediction: MlPredictionResult
     openalex_report: OpenAlexReport
     market_report: MarketRedFlagReport
@@ -306,14 +308,19 @@ def _fallback_technical_agent(
 def _fallback_ic_memo(
     startup: StartupFinancialInput,
     fin: DeterministicFinancialReport,
+    vc_ret: VcReturnAnalysisReport,
     ml: MlPredictionResult,
     fin_agent: FinancialAgentOutput,
     tech_agent: TechnicalAgentOutput,
 ) -> IcMemoSynthesis:
-    """Synthesize structured IC Memo from deterministic + ML + DD outputs."""
+    """Synthesize structured IC Memo from deterministic + VC exit/Monte Carlo + ML + DD outputs."""
     trl_bonus = (tech_agent.validated_trl - 4) * 2.5
+    base_scen = vc_ret.scenarios[1]
+    bull_scen = vc_ret.scenarios[2]
+    mc = vc_ret.monte_carlo
+    return_adj = 3.0 if base_scen.moic >= 3.0 else (-4.0 if base_scen.moic < 1.8 else 0.0)
     overall_score = round(
-        max(10.0, min(96.0, 0.45 * fin.deterministic_score + 0.45 * ml.investability_score_pct + trl_bonus)),
+        max(10.0, min(96.0, 0.45 * fin.deterministic_score + 0.45 * ml.investability_score_pct + trl_bonus + return_adj)),
         1,
     )
 
@@ -372,11 +379,19 @@ def _fallback_ic_memo(
         "IP haklarının ve ODTÜ Teknokent geliştirme fikri mülkiyet devirlerinin şirket tüzel kişiliği üzerine tam tescili.",
     ]
 
+    fair_pm_txt = (
+        f"${vc_ret.max_fair_pre_money_usd:,.0f}"
+        if vc_ret.max_fair_pre_money_usd > 0
+        else "mevcut büyüme hızıyla 3.0x eşiği altı"
+    )
     valuation_notes = (
         f"Talep edilen ${startup.ask_amount_usd:,.0f} yatırım, ${startup.pre_money_valuation_usd:,.0f} pre-money "
-        f"(${fin.post_money_valuation_usd:,.0f} post-money, %{fin.dilution_pct:.2f} hisse seyrelmesi, {arr_mult_txt}) "
-        f"değerlemeye tekabül etmektedir. {fin_agent.financial_verdict} finansal profil çerçevesinde "
-        f"kilometre taşı bazlı dilimli (tranche) yatırım yapısı önerilir."
+        f"(${fin.post_money_valuation_usd:,.0f} post-money, %{fin.dilution_pct:.2f} giriş payı, çıkışta beklenen "
+        f"%{vc_ret.cap_table.exit_ownership_pct:.2f} pay, {arr_mult_txt}) değerlemeye tekabül etmektedir. "
+        f"{vc_ret.assumptions.exit_horizon_years} yıllık baz çıkışta {base_scen.moic:.2f}x MOIC (%{base_scen.irr_pct:.1f} IRR; "
+        f"Boğa: {bull_scen.moic:.2f}x) ve 2.000 senaryolu Monte Carlo simülasyonunda >=3.0x ulaşma olasılığı "
+        f"%{mc.prob_target_hurdle_pct:.1f} hesaplanmıştır ({vc_ret.valuation_verdict}; 3.0x hedef tavan Pre-Money: {fair_pm_txt}). "
+        f"{fin_agent.financial_verdict} finansal profil çerçevesinde kilometre taşı bazlı dilimli (tranche) yatırım yapısı önerilir."
     )
 
     return IcMemoSynthesis(
@@ -403,13 +418,15 @@ async def run_due_diligence_pipeline(
         if on_progress is not None:
             await on_progress(step_id, status, detail)
 
-    # Stage 1: Deterministic Finance Engine
-    await notify("finance", "in_progress", "Birim ekonomisi ve enflasyon/kur stres senaryoları hesaplanıyor...")
+    # Stage 1: Deterministic Finance, Macro Stress & VC Exit / Monte Carlo Engine
+    await notify("finance", "in_progress", "Birim ekonomisi, stres testleri ve Monte Carlo çıkış getirileri hesaplanıyor...")
     financial_report = calculate_financial_metrics(startup)
+    vc_returns = simulate_vc_returns(startup, financial_report)
+    base_exit = vc_returns.scenarios[1]
     await notify(
         "finance",
         "done",
-        f"LTV/CAC: {financial_report.ltv_cac_ratio:.2f}x | Stres Maliyet Baskısı: +%{financial_report.macro_fx_pressure_pct:.1f}",
+        f"LTV/CAC: {financial_report.ltv_cac_ratio:.2f}x | Baz MOIC: {base_exit.moic:.2f}x (IRR: %{base_exit.irr_pct:.1f})",
     )
 
     # Stage 2: XGBoost + SHAP Scoring
@@ -433,66 +450,80 @@ async def run_due_diligence_pipeline(
         f"OpenAlex: {openalex_report.total_works_found:,} yayın ({openalex_report.status}) | Web: {len(market_report.market_snippets) + len(market_report.red_flag_snippets)} sonuç ({market_report.status})",
     )
 
-    # Stage 4: Financial DD Agent
-    await notify("fin_agent", "in_progress", "Finansal DD Ajanı deterministik metrikleri yorumluyor...")
-    fin_sys_prompt = (
-        "Sen ODTÜ Teknokent & Arz Portföy Yatırım Komitesi için çalışan Kıdemli Kantitatif Finans DD Ajanısın. "
-        "ALTIN KURAL: Asla kendi başına matematiksel hesaplama yapma veya yeni oran uydurma. "
-        "Yalnızca sana verilen deterministik JSON içindeki kesin sayıları kullan ve Türkçe, kurumsal VC dilinde yorumla."
-    )
-    fin_user_prompt = (
-        f"Girişim Profili:\n{startup.model_dump_json(indent=2)}\n\n"
-        f"Deterministik Finans Raporu (KESİN SAYILAR):\n{financial_report.model_dump_json(indent=2)}\n\n"
-        f"XGBoost & SHAP Özeti:\n{ml_prediction.model_dump_json(indent=2)}"
-    )
-    fin_agent_res, fin_provider, fin_err = await _call_structured_llm(
-        fin_sys_prompt, fin_user_prompt, FinancialAgentOutput, preferred_provider
-    )
-    if fin_agent_res is None:
-        fin_agent_res = _fallback_financial_agent(startup, financial_report, ml_prediction)
-    await notify("fin_agent", "done", f"Finansal Değerlendirme: {fin_agent_res.financial_verdict}")
+    # Stage 4 & Stage 5: Run Financial DD Agent and Technical DD / TRL Agent concurrently
+    async def _execute_financial_agent() -> tuple[FinancialAgentOutput, Optional[str], Optional[str]]:
+        await notify("fin_agent", "in_progress", "Finansal DD Ajanı deterministik metrikleri yorumluyor...")
+        fin_sys_prompt = (
+            "Sen ODTÜ Teknokent & Arz Portföy Yatırım Komitesi için çalışan Kıdemli Kantitatif Finans DD Ajanısın. "
+            "ALTIN KURAL: Asla kendi başına matematiksel hesaplama yapma veya yeni oran uydurma. "
+            "Yalnızca sana verilen deterministik JSON içindeki kesin sayıları kullan ve Türkçe, kurumsal VC dilinde yorumla."
+        )
+        fin_user_prompt = (
+            f"Girişim Profili:\n{startup.model_dump_json(indent=2)}\n\n"
+            f"Deterministik Finans Raporu (KESİN SAYILAR):\n{financial_report.model_dump_json(indent=2)}\n\n"
+            f"Deterministik VC Çıkış, Cap Table & Monte Carlo Raporu:\n{vc_returns.model_dump_json(indent=2)}\n\n"
+            f"XGBoost & SHAP Özeti:\n{ml_prediction.model_dump_json(indent=2)}"
+        )
+        res, prov, err = await _call_structured_llm(
+            fin_sys_prompt, fin_user_prompt, FinancialAgentOutput, preferred_provider
+        )
+        if res is None:
+            res = _fallback_financial_agent(startup, financial_report, ml_prediction)
+        await notify("fin_agent", "done", f"Finansal Değerlendirme: {res.financial_verdict}")
+        return res, prov, err
 
-    # Stage 5: Technical DD / TRL Agent
-    await notify("tech_agent", "in_progress", "Teknik DD & TRL Ajanı teknoloji olgunluğunu ve IP bariyerini doğruluyor...")
-    tech_sys_prompt = (
-        "Sen Derin Teknoloji Teknik Due Diligence ve TRL Doğrulama Ajanısın. "
-        "Girişimin beyan ettiği TRL seviyesini OpenAlex akademik yayın verileri, patent sayısı, doktoralı kurucu profili "
-        "ve DuckDuckGo pazar/risk sinyalleri ile çapraz doğrula. Çıktıyı tamamen Türkçe ve kanıta dayalı üret."
-    )
-    tech_user_prompt = (
-        f"Girişim Teknik Profili:\n"
-        f"- Şirket: {startup.company_name}\n- Sektör: {startup.sector}\n"
-        f"- Teknoloji: {startup.technology_summary}\n- Kurucular: {startup.founders_summary}\n"
-        f"- Beyan TRL: {startup.trl_claimed}, Patent: {startup.patent_count}, PhD Kurucu: {startup.founder_phd_count}, "
-        f"MRR: ${startup.monthly_revenue_usd:,.0f}\n\n"
-        f"OpenAlex Akademik Tarama:\n{openalex_report.model_dump_json(indent=2)}\n\n"
-        f"DuckDuckGo Pazar & Risk Taraması:\n{market_report.model_dump_json(indent=2)}"
-    )
-    tech_agent_res, tech_provider, tech_err = await _call_structured_llm(
-        tech_sys_prompt, tech_user_prompt, TechnicalAgentOutput, preferred_provider
-    )
-    if tech_agent_res is None:
-        tech_agent_res = _fallback_technical_agent(startup, openalex_report, market_report)
-    await notify(
-        "tech_agent",
-        "done",
-        f"Doğrulanmış TRL: {tech_agent_res.validated_trl}/9 | IP Gücü: {tech_agent_res.ip_moat_strength}",
+    async def _execute_technical_agent() -> tuple[TechnicalAgentOutput, Optional[str], Optional[str]]:
+        await notify("tech_agent", "in_progress", "Teknik DD & TRL Ajanı teknoloji olgunluğunu ve IP bariyerini doğruluyor...")
+        tech_sys_prompt = (
+            "Sen Derin Teknoloji Teknik Due Diligence ve TRL Doğrulama Ajanısın. "
+            "Girişimin beyan ettiği TRL seviyesini OpenAlex akademik yayın verileri, patent sayısı, doktoralı kurucu profili "
+            "ve DuckDuckGo pazar/risk sinyalleri ile çapraz doğrula. Çıktıyı tamamen Türkçe ve kanıta dayalı üret."
+        )
+        tech_user_prompt = (
+            f"Girişim Teknik Profili:\n"
+            f"- Şirket: {startup.company_name}\n- Sektör: {startup.sector}\n"
+            f"- Teknoloji: {startup.technology_summary}\n- Kurucular: {startup.founders_summary}\n"
+            f"- Beyan TRL: {startup.trl_claimed}, Patent: {startup.patent_count}, PhD Kurucu: {startup.founder_phd_count}, "
+            f"MRR: ${startup.monthly_revenue_usd:,.0f}\n\n"
+            f"OpenAlex Akademik Tarama:\n{openalex_report.model_dump_json(indent=2)}\n\n"
+            f"DuckDuckGo Pazar & Risk Taraması:\n{market_report.model_dump_json(indent=2)}"
+        )
+        res, prov, err = await _call_structured_llm(
+            tech_sys_prompt, tech_user_prompt, TechnicalAgentOutput, preferred_provider
+        )
+        if res is None:
+            res = _fallback_technical_agent(startup, openalex_report, market_report)
+        await notify(
+            "tech_agent",
+            "done",
+            f"Doğrulanmış TRL: {res.validated_trl}/9 | IP Gücü: {res.ip_moat_strength}",
+        )
+        return res, prov, err
+
+    (fin_agent_res, fin_provider, fin_err), (tech_agent_res, tech_provider, tech_err) = await asyncio.gather(
+        _execute_financial_agent(),
+        _execute_technical_agent(),
     )
 
     # Stage 6: IC Memo Synthesis Agent
     await notify("ic_agent", "in_progress", "IC Memo Sentez Ajanı Yatırım Komitesi raporunu derliyor...")
     ic_sys_prompt = (
         "Sen ODTÜ Teknokent & Arz Portföy Yatırım Komitesi (IC) Baş Analistisin. "
-        "Finansal DD Ajanı, Teknik DD Ajanı, deterministik finans motoru ve XGBoost/SHAP bulgularını "
+        "Finansal DD Ajanı, Teknik DD Ajanı, deterministik finans motoru, VC çıkış/Monte Carlo motoru ve XGBoost/SHAP bulgularını "
         "keskin, karar odaklı, gerçekçi bir IC Memo raporuna dönüştür. "
         "Sayılarda asla halüsinasyon yapma; yalnızca verilen kesin metrikleri referans al. Çıktı Türkçe olmalıdır."
     )
+    mc = vc_returns.monte_carlo
     ic_user_prompt = (
         f"Girişim: {startup.company_name} ({startup.stage}, {startup.sector})\n"
         f"Ask: ${startup.ask_amount_usd:,.0f} @ ${startup.pre_money_valuation_usd:,.0f} Pre-Money\n\n"
         f"Deterministik Finans Skoru: {financial_report.deterministic_score}/100 | "
         f"LTV/CAC: {financial_report.ltv_cac_ratio}x | Baz Runway: {financial_report.runway_months} ay | "
         f"Enflasyon Stres Baskısı: +%{financial_report.macro_fx_pressure_pct}\n"
+        f"VC Çıkış & Monte Carlo (KESİN SAYILAR): Baz MOIC {base_exit.moic}x (IRR %{base_exit.irr_pct}) | "
+        f"Çıkış Fon Payı %{vc_returns.cap_table.exit_ownership_pct} | "
+        f"3.0x Hedef Tavan Pre-Money: ${vc_returns.max_fair_pre_money_usd:,.0f} ({vc_returns.valuation_verdict}) | "
+        f"Monte Carlo >=3x Olasılığı: %{mc.prob_target_hurdle_pct}, Kayıp Riski (<1x): %{mc.prob_loss_pct}\n"
         f"XGBoost Olasılık: %{ml_prediction.investability_score_pct} ({ml_prediction.risk_band})\n\n"
         f"Finansal DD Ajanı:\n{fin_agent_res.model_dump_json(indent=2)}\n\n"
         f"Teknik DD Ajanı:\n{tech_agent_res.model_dump_json(indent=2)}"
@@ -502,7 +533,7 @@ async def run_due_diligence_pipeline(
     )
     if ic_memo_res is None:
         ic_memo_res = _fallback_ic_memo(
-            startup, financial_report, ml_prediction, fin_agent_res, tech_agent_res
+            startup, financial_report, vc_returns, ml_prediction, fin_agent_res, tech_agent_res
         )
 
     llm_mode = ic_provider or fin_provider or tech_provider or "deterministic_fallback"
@@ -512,6 +543,7 @@ async def run_due_diligence_pipeline(
     return FullDueDiligenceResponse(
         startup=startup,
         financial_report=financial_report,
+        vc_returns=vc_returns,
         ml_prediction=ml_prediction,
         openalex_report=openalex_report,
         market_report=market_report,

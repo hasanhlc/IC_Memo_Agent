@@ -248,7 +248,16 @@ def train_and_save_artifacts(force_rebuild: bool = False) -> Dict[str, Any]:
             df, dataset_info = build_real_vc_dataset()
             df.to_csv(DATA_PATH, index=False)
         else:
+            prior_info: Dict[str, Any] = {}
+            meta_file = ARTIFACTS_DIR / "feature_names.json"
+            if meta_file.exists():
+                try:
+                    with open(meta_file, "r", encoding="utf-8") as mf:
+                        prior_info = json.load(mf).get("dataset_info", {}) or {}
+                except Exception:
+                    prior_info = {}
             dataset_info = {
+                **prior_info,
                 "source": "real_world_merged",
                 "is_synthetic": False,
                 "crunchbase_labeled_rows": int(len(df)),

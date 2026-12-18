@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import InputForm from './components/InputForm'
 import AgentProgressStepper, { PIPELINE_STEPS } from './components/AgentProgressStepper'
 import FinancialCards, { FlagList, KpiGrid } from './components/FinancialCards'
+import ExitSimulator from './components/ExitSimulator'
 import ShapChart from './components/ShapChart'
 import IcMemoReport, { DecisionStrip, SourcesPanel } from './components/IcMemoReport'
 import { Dot, Panel } from './components/ui'
@@ -44,6 +45,7 @@ const DEFAULT_FORM = {
 const TABS = [
   ['ozet', 'Özet'],
   ['finans', 'Finans'],
+  ['cikis', 'Çıkış & Getiri'],
   ['model', 'Model'],
   ['memo', 'Memo'],
   ['kaynak', 'Kaynaklar'],
@@ -61,6 +63,7 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(false)
   const [stepStates, setStepStates] = useState(idleSteps)
   const [result, setResult] = useState(null)
+  const [liveDealSim, setLiveDealSim] = useState(null)
   const [error, setError] = useState(null)
   const [tab, setTab] = useState('ozet')
 
@@ -112,6 +115,7 @@ export default function App() {
     setIsLoading(true)
     setError(null)
     setResult(null)
+    setLiveDealSim(null)
     setStepStates(idleSteps())
 
     try {
@@ -160,6 +164,14 @@ export default function App() {
   const llm = health?.llm_configured
   const llmLabel = llm?.gemini ? 'Gemini' : llm?.openai ? 'OpenAI' : 'yerel sentez'
   const showPipeline = isLoading || result
+  const effectiveResult = useMemo(() => {
+    if (!result || !liveDealSim) return result
+    return {
+      ...result,
+      financial_report: liveDealSim.financial_report,
+      vc_returns: liveDealSim.vc_returns,
+    }
+  }, [result, liveDealSim])
 
   return (
     <div className="app-shell flex h-full flex-col">
@@ -253,27 +265,37 @@ export default function App() {
               <div className="grid h-[55vh] place-items-center text-muted">Çalışıyor…</div>
             )}
 
-            {result && tab === 'ozet' && (
+            {effectiveResult && tab === 'ozet' && (
               <>
-                <DecisionStrip result={result} />
-                <KpiGrid report={result.financial_report} />
+                <DecisionStrip result={effectiveResult} />
+                <KpiGrid report={effectiveResult.financial_report} />
                 <div className="grid gap-3 lg:grid-cols-[1.3fr_1fr]">
                   <Panel title="Yönetici özeti">
-                    <p className="leading-relaxed text-ink-2">{result.ic_memo.executive_summary}</p>
+                    <p className="leading-relaxed text-ink-2">{effectiveResult.ic_memo.executive_summary}</p>
                   </Panel>
                   <Panel title="Sinyaller" bodyClass="">
-                    <FlagList flags={result.financial_report.financial_health_flags} />
+                    <FlagList flags={effectiveResult.financial_report.financial_health_flags} />
                   </Panel>
                 </div>
               </>
             )}
 
-            {result && tab === 'finans' && (
-              <FinancialCards report={result.financial_report} startup={result.startup} />
+            {effectiveResult && tab === 'finans' && (
+              <FinancialCards report={effectiveResult.financial_report} startup={effectiveResult.startup} />
             )}
-            {result && tab === 'model' && <ShapChart mlPrediction={result.ml_prediction} />}
-            {result && tab === 'memo' && <IcMemoReport result={result} />}
-            {result && tab === 'kaynak' && <SourcesPanel result={result} />}
+            {effectiveResult && tab === 'cikis' && (
+              <ExitSimulator
+                startup={result.startup}
+                baselineVcReturns={result.vc_returns}
+                activeVcReturns={effectiveResult.vc_returns}
+                isCustomSim={Boolean(liveDealSim)}
+                onApplySimulation={(simData) => setLiveDealSim(simData)}
+                onResetSimulation={() => setLiveDealSim(null)}
+              />
+            )}
+            {effectiveResult && tab === 'model' && <ShapChart mlPrediction={effectiveResult.ml_prediction} />}
+            {effectiveResult && tab === 'memo' && <IcMemoReport result={effectiveResult} />}
+            {effectiveResult && tab === 'kaynak' && <SourcesPanel result={effectiveResult} />}
           </div>
         </main>
       </div>

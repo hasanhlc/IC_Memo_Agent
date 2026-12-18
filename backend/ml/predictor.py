@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from functools import lru_cache
 from typing import Any, Dict, List
@@ -14,6 +15,8 @@ from pydantic import BaseModel
 
 from core.finance_engine import DeterministicFinancialReport, StartupFinancialInput
 from ml.train_model import ARTIFACTS_DIR, DEEP_TECH_PATTERN, train_and_save_artifacts
+
+logger = logging.getLogger("deeptech.ml")
 
 
 class ShapFeatureContribution(BaseModel):
@@ -41,7 +44,7 @@ class MlPredictionResult(BaseModel):
 
 @lru_cache(maxsize=1)
 def _load_artifacts() -> Dict[str, Any]:
-    """Load persisted model artifacts, training them from real datasets if missing."""
+    """Load persisted model artifacts, self-healing from real training CSV if missing or version-mismatched."""
     model_path = ARTIFACTS_DIR / "xgb_model.joblib"
     explainer_path = ARTIFACTS_DIR / "explainer.joblib"
     meta_path = ARTIFACTS_DIR / "feature_names.json"
@@ -49,10 +52,22 @@ def _load_artifacts() -> Dict[str, Any]:
     if not (model_path.exists() and explainer_path.exists() and meta_path.exists()):
         train_and_save_artifacts(force_rebuild=False)
 
-    model = joblib.load(model_path)
-    explainer = joblib.load(explainer_path)
-    with open(meta_path, "r", encoding="utf-8") as f:
-        metadata = json.load(f)
+    try:
+        model = joblib.load(model_path)
+        explainer = joblib.load(explainer_path)
+        with open(meta_path, "r", encoding="utf-8") as f:
+            metadata = json.load(f)
+    except Exception as exc:
+        logger.warning(
+            "ML artifact deserialization failed (%s: %s); rebuilding artifacts from real training table.",
+            type(exc).__name__,
+            exc,
+        )
+        train_and_save_artifacts(force_rebuild=False)
+        model = joblib.load(model_path)
+        explainer = joblib.load(explainer_path)
+        with open(meta_path, "r", encoding="utf-8") as f:
+            metadata = json.load(f)
 
     return {
         "model": model,

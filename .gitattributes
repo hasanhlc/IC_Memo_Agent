@@ -1,0 +1,2 @@
+# Ensure binary ML artifacts are never altered by platform CRLF conversions
+*.joblib binary

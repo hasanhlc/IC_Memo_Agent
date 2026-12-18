@@ -1,9 +1,28 @@
 import React from 'react'
 import { Dot, Panel, Stat, StatGrid, Tag } from './ui'
-import { pct, recommendationMeta, scoreTone } from '../lib/format'
+import { money, mult, pct, recommendationMeta, scoreTone } from '../lib/format'
 
 function buildMarkdownReport(data) {
-  const { startup, financial_report: fin, ml_prediction: ml, financial_agent: fa, technical_agent: ta, ic_memo: m } = data
+  const {
+    startup,
+    financial_report: fin,
+    vc_returns: vc,
+    ml_prediction: ml,
+    financial_agent: fa,
+    technical_agent: ta,
+    ic_memo: m,
+  } = data
+  const baseExit = vc?.scenarios?.find((s) => s.scenario_key === 'base') || vc?.scenarios?.[1]
+  const vcLines = vc
+    ? [
+        '',
+        '## VC Çıkış, Cap Table & Monte Carlo Simülasyonu',
+        `- Giriş Payı: %${vc.cap_table.entry_ownership_pct.toFixed(2)} -> Çıkış Payı: %${vc.cap_table.exit_ownership_pct.toFixed(2)} (Gelecek seyrelme: %${vc.cap_table.future_round_dilution_pct.toFixed(1)})`,
+        `- Baz Çıkış (${vc.assumptions.exit_horizon_years} Yıl): ${baseExit?.moic?.toFixed(2)}x MOIC · %${baseExit?.irr_pct?.toFixed(1)} IRR · Çıkış Değeri: $${(baseExit?.exit_valuation_usd || 0).toLocaleString('en-US')}`,
+        `- Monte Carlo (2.000 Senaryo): Medyan ${vc.monte_carlo.median_moic.toFixed(2)}x MOIC · >=${vc.assumptions.target_moic_hurdle.toFixed(1)}x Olasılığı: %${vc.monte_carlo.prob_target_hurdle_pct.toFixed(1)} · Anapara Kayıp Riski (<1x): %${vc.monte_carlo.prob_loss_pct.toFixed(1)}`,
+        `- Değerleme Hükmü: ${vc.valuation_verdict} (${vc.assumptions.target_moic_hurdle.toFixed(1)}x Hedef Tavan Pre-Money: $${vc.max_fair_pre_money_usd.toLocaleString('en-US')})`,
+      ]
+    : []
   return [
     `# IC Memo — ${startup.company_name}`,
     '',
@@ -25,6 +44,7 @@ function buildMarkdownReport(data) {
     `- Runway: ${fin.runway_months ?? '∞'} ay (yatırım sonrası ${fin.post_investment_runway_months ?? '∞'} ay)`,
     `- LTV/CAC: ${fin.ltv_cac_ratio.toFixed(2)}x · Payback: ${fin.cac_payback_months ?? '—'} ay`,
     `- Makro maliyet baskısı: +%${fin.macro_fx_pressure_pct.toFixed(1)}`,
+    ...vcLines,
     '',
     `## Finansal DD (${fa.financial_verdict})`,
     `- ${fa.unit_economics_commentary}`,
@@ -53,10 +73,12 @@ function buildMarkdownReport(data) {
 const SEVERITY_TONE = { Yüksek: 'blush', Orta: 'butter', Düşük: 'sage' }
 
 export function DecisionStrip({ result }) {
-  const { ic_memo: m, ml_prediction: ml, financial_report: fin, technical_agent: ta, startup } = result
+  const { ic_memo: m, ml_prediction: ml, financial_report: fin, vc_returns: vc, technical_agent: ta, startup } = result
   const rec = recommendationMeta(m.recommendation)
+  const baseExit = vc?.scenarios?.find((s) => s.scenario_key === 'base') || vc?.scenarios?.[1]
+  const hurdle = vc?.assumptions?.target_moic_hurdle || 3.0
   return (
-    <StatGrid cols="md:grid-cols-5">
+    <StatGrid cols={baseExit ? 'md:grid-cols-6' : 'md:grid-cols-5'}>
       <div className="col-span-2 bg-panel px-3 py-2.5 md:col-span-1">
         <div className="text-[11px] text-muted">Karar</div>
         <div className="mt-1.5">
@@ -72,6 +94,14 @@ export function DecisionStrip({ result }) {
         sub={ml.risk_band.replace(/\s*\(.*\)$/, '')}
       />
       <Stat label="Finans skoru" value={fin.deterministic_score.toFixed(1)} sub="/ 100" />
+      {baseExit && (
+        <Stat
+          label="Baz çıkış MOIC"
+          value={mult(baseExit.moic)}
+          sub={`IRR ${pct(baseExit.irr_pct, 0)} · tavan ${vc.max_fair_pre_money_usd > 0 ? money(vc.max_fair_pre_money_usd) : '—'}`}
+          tone={baseExit.moic >= hurdle ? 'sage' : baseExit.moic >= 1.8 ? 'butter' : 'blush'}
+        />
+      )}
       <Stat label="TRL" value={`${ta.validated_trl}/9`} sub={`beyan ${startup.trl_claimed} · IP ${ta.ip_moat_strength.toLowerCase()}`} />
     </StatGrid>
   )

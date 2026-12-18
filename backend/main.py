@@ -13,10 +13,19 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from core.agent_pipeline import FullDueDiligenceResponse, run_due_diligence_pipeline
-from core.finance_engine import StartupFinancialInput
+from core.finance_engine import (
+    DeterministicFinancialReport,
+    StartupFinancialInput,
+    calculate_financial_metrics,
+)
+from core.vc_returns_engine import (
+    DealSimulationOverrides,
+    VcReturnAnalysisReport,
+    simulate_vc_returns,
+)
 from ml.predictor import _load_artifacts
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -54,6 +63,20 @@ class AnalyzeRequest(StartupFinancialInput):
     preferred_provider: Optional[str] = None
 
 
+class SimulateDealRequest(BaseModel):
+    """Stateless, ultra-fast Term Sheet & Exit negotiation simulation payload."""
+
+    startup: StartupFinancialInput
+    deal_overrides: DealSimulationOverrides = Field(default_factory=DealSimulationOverrides)
+
+
+class SimulateDealResponse(BaseModel):
+    """Synchronized deterministic financial metrics and VC return/Monte Carlo simulation."""
+
+    financial_report: DeterministicFinancialReport
+    vc_returns: VcReturnAnalysisReport
+
+
 @app.get("/api/health")
 def health_check() -> Dict[str, Any]:
     """Check backend health, ML artifact status, and configured LLM providers."""
@@ -78,6 +101,25 @@ def get_presets() -> List[Dict[str, Any]]:
         raise HTTPException(status_code=404, detail="Presets file not found.")
     with open(PRESETS_PATH, "r", encoding="utf-8") as f:
         return json.load(f)
+
+
+@app.post("/api/simulate-deal", response_model=SimulateDealResponse)
+def simulate_deal_terms(payload: SimulateDealRequest) -> SimulateDealResponse:
+    """Recompute deterministic financials, Cap Table dilution, and 2,000-run Monte Carlo returns instantly."""
+    ov = payload.deal_overrides
+    effective_startup = payload.startup.model_copy(
+        update={
+            "ask_amount_usd": ov.ask_amount_usd if ov.ask_amount_usd is not None else payload.startup.ask_amount_usd,
+            "pre_money_valuation_usd": (
+                ov.pre_money_valuation_usd
+                if ov.pre_money_valuation_usd is not None
+                else payload.startup.pre_money_valuation_usd
+            ),
+        }
+    )
+    fin_report = calculate_financial_metrics(effective_startup)
+    vc_report = simulate_vc_returns(effective_startup, fin_report, overrides=ov)
+    return SimulateDealResponse(financial_report=fin_report, vc_returns=vc_report)
 
 
 @app.post("/api/analyze", response_model=FullDueDiligenceResponse)

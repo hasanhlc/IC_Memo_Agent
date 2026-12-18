@@ -237,6 +237,11 @@ async def search_market_and_redflags(
             asyncio.to_thread(_sync_ddgs_search, market_query, 4),
             asyncio.to_thread(_sync_ddgs_search, red_flag_query, 4),
         )
+        if not red_flag_res:
+            fallback_rf_query = f"{sector} {kw_part} regulation supply chain commercialization risk"
+            red_flag_res = await asyncio.to_thread(_sync_ddgs_search, fallback_rf_query, 4)
+            if red_flag_res:
+                red_flag_query = fallback_rf_query
         return MarketRedFlagReport(
             status="live",
             market_query=market_query,

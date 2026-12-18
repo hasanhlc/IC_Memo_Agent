@@ -370,6 +370,10 @@ def calculate_financial_metrics(data: StartupFinancialInput) -> DeterministicFin
         flags.append(
             f"GÜÇLÜ HİBE KALDIRACI: Talep edilen yatırımın %{non_dilutive_ratio:.1f}'i kadar seyreltmesiz (TÜBİTAK/AB) hibe alınmış."
         )
+    if implied_arr_multiple is not None and implied_arr_multiple > 40.0:
+        flags.append(
+            f"YÜKSEK DEĞERLEME ÇARPANI: Pre-money değerleme mevcut ARR'nin {implied_arr_multiple:.1f}x katı seviyesinde."
+        )
 
     # --- Deterministic Quantitative Sub-score (0-100) ---
     score = 50.0
@@ -408,6 +412,8 @@ def calculate_financial_metrics(data: StartupFinancialInput) -> DeterministicFin
         score += 5.0
     if macro_fx_pressure_pct > 12.0:
         score -= 5.0
+    if implied_arr_multiple is not None and implied_arr_multiple > 45.0:
+        score -= 6.0
 
     deterministic_score = round(max(5.0, min(98.0, score)), 1)
 
